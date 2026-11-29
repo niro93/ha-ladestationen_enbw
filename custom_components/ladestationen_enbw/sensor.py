@@ -16,7 +16,7 @@ from .const import (
     CONF_STATION_NAME,
     DOMAIN,
 )
-from .helpers import CONNECTOR_TYPES, charge_points_for_type
+from .helpers import CONNECTOR_TYPES, charge_points_for_type, station_model
 
 PLUG_TYPE_NAMES = {
     "CCS": "CCS",
@@ -44,6 +44,7 @@ async def async_setup_entry(
     coordinator = hass.data[DOMAIN][entry.entry_id]
     entities = []
     station_id = str(entry.data[CONF_STATION_ID])
+    model = station_model(coordinator.data)
     latitude = entry.data.get(
         CONF_STATION_LATITUDE, entry.data.get(CONF_LATITUDE)
     )
@@ -52,7 +53,7 @@ async def async_setup_entry(
     )
     if latitude is not None and longitude is not None:
         entities.append(
-            EnbwStationLocationSensor(entry, latitude, longitude)
+            EnbwStationLocationSensor(entry, latitude, longitude, model)
         )
     present_types = set()
     for plug_type in CONNECTOR_TYPES:
@@ -61,11 +62,13 @@ async def async_setup_entry(
             continue
         present_types.add(plug_type)
         entities.extend(
-            EnbwCountSensor(coordinator, entry, plug_type, count_type)
+            EnbwCountSensor(coordinator, entry, plug_type, count_type, model)
             for count_type in COUNT_TYPES
         )
         entities.extend(
-            EnbwChargePointSensor(coordinator, entry, point, index, plug_type)
+            EnbwChargePointSensor(
+                coordinator, entry, point, index, plug_type, model
+            )
             for index, point in enumerate(points, start=1)
         )
 
@@ -102,7 +105,7 @@ class EnbwStationLocationSensor(SensorEntity):
     _attr_translation_key = "station_location"
     _attr_icon = "mdi:map-marker"
 
-    def __init__(self, entry, latitude, longitude) -> None:
+    def __init__(self, entry, latitude, longitude, model: str) -> None:
         self._latitude = float(latitude)
         self._longitude = float(longitude)
         self._attr_unique_id = f"{entry.data[CONF_STATION_ID]}_location"
@@ -110,6 +113,7 @@ class EnbwStationLocationSensor(SensorEntity):
             "identifiers": {(DOMAIN, entry.data[CONF_STATION_ID])},
             "name": entry.data[CONF_STATION_NAME],
             "manufacturer": "EnBW",
+            "model": model,
         }
 
     @property
@@ -128,7 +132,9 @@ class EnbwCountSensor(CoordinatorEntity, SensorEntity):
 
     _attr_has_entity_name = True
 
-    def __init__(self, coordinator, entry, plug_type: str, count_type: str) -> None:
+    def __init__(
+        self, coordinator, entry, plug_type: str, count_type: str, model: str
+    ) -> None:
         super().__init__(coordinator)
         self._plug_type = plug_type
         self._count_type = count_type
@@ -141,6 +147,7 @@ class EnbwCountSensor(CoordinatorEntity, SensorEntity):
             "identifiers": {(DOMAIN, entry.data[CONF_STATION_ID])},
             "name": entry.data[CONF_STATION_NAME],
             "manufacturer": "EnBW",
+            "model": model,
         }
 
     @property
@@ -160,7 +167,9 @@ class EnbwChargePointSensor(CoordinatorEntity, SensorEntity):
     _attr_translation_key = "charge_point_status"
     _attr_options = ["occupied", "available", "unknown", "out_of_service", "blocked"]
 
-    def __init__(self, coordinator, entry, point, index: int, plug_type: str) -> None:
+    def __init__(
+        self, coordinator, entry, point, index: int, plug_type: str, model: str
+    ) -> None:
         super().__init__(coordinator)
         self._index = index
         self._evse_id = point.get("evseId")
@@ -173,6 +182,7 @@ class EnbwChargePointSensor(CoordinatorEntity, SensorEntity):
             "identifiers": {(DOMAIN, entry.data[CONF_STATION_ID])},
             "name": entry.data[CONF_STATION_NAME],
             "manufacturer": "EnBW",
+            "model": model,
         }
 
     @property

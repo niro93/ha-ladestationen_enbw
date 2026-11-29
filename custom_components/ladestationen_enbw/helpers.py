@@ -39,6 +39,17 @@ def charge_points_for_type(
     return result
 
 
+def station_model(data: dict[str, Any]) -> str:
+    """Classify a station by its supported charging connector types."""
+    if charge_points_for_type(data, "CCS") or charge_points_for_type(
+        data, "CHADEMO"
+    ):
+        return "DC-Ladesäule"
+    if charge_points_for_type(data, "TYPE2"):
+        return "AC-Ladesäule"
+    return "Ladesäule"
+
+
 def charge_point_types(point: dict[str, Any]) -> list[str]:
     """Return all supported connector types on one charge point."""
     return list(
