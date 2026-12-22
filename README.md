@@ -38,3 +38,7 @@ Unter **Diagnose** siehst du die letzte erfolgreiche Aktualisierung. Bei Bedarf 
 ## Hinweise
 
 Die Integration ist inoffiziell und nicht mit EnBW verbunden. Die eingegebene Adresse wird einmalig über OpenStreetMap Nominatim geocodiert. Geocodierung: © [OpenStreetMap-Mitwirkende](https://www.openstreetmap.org/copyright).
+
+## Lizenz
+
+Dieses Projekt steht unter der [MIT License](LICENSE).
