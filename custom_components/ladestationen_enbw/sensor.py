@@ -2,21 +2,25 @@
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.const import EntityCategory
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
-    CONF_LATITUDE,
-    CONF_LONGITUDE,
+    CONF_OPERATOR,
+    CONF_PLUG_TYPES,
+    CONF_SHOW_LOCATION,
+    CONF_SHOW_COUNTS,
+    CONF_SHOW_POINTS,
     CONF_STATION_ID,
     CONF_STATION_LATITUDE,
     CONF_STATION_LONGITUDE,
     CONF_STATION_NAME,
     DOMAIN,
 )
-from .helpers import CONNECTOR_TYPES, charge_points_for_type, station_model
+from .helpers import CONNECTOR_TYPES, station_model
 
 PLUG_TYPE_NAMES = {
     "CCS": "CCS",
@@ -35,169 +39,196 @@ COUNT_NAMES = {
 }
 
 
-async def async_setup_entry(
-    hass: HomeAssistant,
-    entry: ConfigEntry,
-    async_add_entities: AddEntitiesCallback,
-) -> None:
-    """Set up connector-type counters and per-charge-point status sensors."""
+async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry, async_add_entities: AddEntitiesCallback):
+    """Keep station and entity identifiers stable across updates."""
     coordinator = hass.data[DOMAIN][entry.entry_id]
-    entities = []
     station_id = str(entry.data[CONF_STATION_ID])
-    model = station_model(coordinator.data)
-    latitude = entry.data.get(
-        CONF_STATION_LATITUDE, entry.data.get(CONF_LATITUDE)
-    )
-    longitude = entry.data.get(
-        CONF_STATION_LONGITUDE, entry.data.get(CONF_LONGITUDE)
-    )
-    if latitude is not None and longitude is not None:
-        entities.append(
-            EnbwStationLocationSensor(entry, latitude, longitude, model)
-        )
-    present_types = set()
-    for plug_type in CONNECTOR_TYPES:
-        points = charge_points_for_type(coordinator.data, plug_type)
-        if not points:
-            continue
-        present_types.add(plug_type)
-        entities.extend(
-            EnbwCountSensor(coordinator, entry, plug_type, count_type, model)
-            for count_type in COUNT_TYPES
-        )
-        entities.extend(
-            EnbwChargePointSensor(
-                coordinator, entry, point, index, plug_type, model
-            )
-            for index, point in enumerate(points, start=1)
-        )
-
-    # Remove entities from an earlier setup when a connector type is no longer
-    # present at this station (for example, old zero-valued Type 2 counters).
-    registry = er.async_get(hass)
-    absent_prefixes = tuple(
-        f"{station_id}_{plug_type.lower()}_"
-        for plug_type in CONNECTOR_TYPES
-        if plug_type not in present_types
-    )
-    obsolete_unique_ids = {
-        f"{station_id}_{plug_type.lower()}_occupied"
-        for plug_type in present_types
+    options = entry.options
+    selected = options.get(CONF_PLUG_TYPES, CONNECTOR_TYPES)
+    device = {
+        "identifiers": {(DOMAIN, station_id)},
+        "name": entry.data[CONF_STATION_NAME],
+        "model": station_model(coordinator.groups),
+        "manufacturer": None,
     }
-    if absent_prefixes or obsolete_unique_ids:
-        for registered_entity in list(registry.entities.values()):
-            if (
-                registered_entity.config_entry_id == entry.entry_id
-                and registered_entity.domain == "sensor"
-                and (
-                    registered_entity.unique_id.startswith(absent_prefixes)
-                    or registered_entity.unique_id in obsolete_unique_ids
-                )
-            ):
-                registry.async_remove(registered_entity.entity_id)
+    registry = er.async_get(hass)
+    added = set()
+    numbers = {kind: 0 for kind in CONNECTOR_TYPES}
+
+    def enabled(uid):
+        suffix = uid.removeprefix(f"{station_id}_")
+        if suffix == "location":
+            return options.get(CONF_SHOW_LOCATION, True)
+        kind, _, key = suffix.partition("_")
+        if kind.upper() not in CONNECTOR_TYPES:
+            return True
+        field = CONF_SHOW_COUNTS if key in COUNT_TYPES else CONF_SHOW_POINTS
+        return kind.upper() in selected and options.get(field, True)
+
+    # Disable only by explicit selection. Never remove registry entries on API changes.
+    for item in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if item.domain != "sensor" or not item.unique_id.startswith(f"{station_id}_"):
+            continue
+        suffix = item.unique_id.removeprefix(f"{station_id}_")
+        if suffix != "location" and suffix.partition("_")[0].upper() not in CONNECTOR_TYPES:
+            continue
+        if not enabled(item.unique_id) and item.disabled_by is None:
+            registry.async_update_entity(item.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
+        elif enabled(item.unique_id) and item.disabled_by == er.RegistryEntryDisabler.INTEGRATION:
+            registry.async_update_entity(item.entity_id, disabled_by=None)
+
+    entities = []
+    lat = entry.data.get(CONF_STATION_LATITUDE)
+    lon = entry.data.get(CONF_STATION_LONGITUDE)
+    if lat is not None and lon is not None and options.get(CONF_SHOW_LOCATION, True):
+        entities.append(EnbwStationLocationSensor(device, station_id, lat, lon))
+    for key in ("last_success", "connection", "response_time", "failures", "station_id", "operator"):
+        entities.append(StationDiagnostic(coordinator, device, key, entry.data.get(CONF_OPERATOR)))
     async_add_entities(entities)
+
+    @callback
+    def discover():
+        if not coordinator.last_update_success:
+            return
+        new = []
+        for kind, points in coordinator.groups.items():
+            if kind not in selected:
+                continue
+            prefix = f"{station_id}_{kind.lower()}_"
+            if options.get(CONF_SHOW_COUNTS, True):
+                for count in COUNT_TYPES:
+                    uid = prefix + count
+                    if uid not in added:
+                        new.append(EnbwCountSensor(coordinator, device, uid, kind, count))
+                        added.add(uid)
+            if options.get(CONF_SHOW_POINTS, True):
+                for index, point in enumerate(points, 1):
+                    uid = prefix + str(point.get("evseId") or index)
+                    if uid not in added:
+                        numbers[kind] += 1
+                        new.append(EnbwChargePointSensor(
+                            coordinator, device, uid, point, index, kind, numbers[kind]
+                        ))
+                        added.add(uid)
+        if new:
+            async_add_entities(new)
+
+    discover()
+    entry.async_on_unload(coordinator.async_add_listener(discover))
 
 
 class EnbwStationLocationSensor(SensorEntity):
-    """Expose station coordinates for Home Assistant maps."""
+    """Static marker, independent of availability polls."""
 
     _attr_has_entity_name = True
     _attr_translation_key = "station_location"
     _attr_icon = "mdi:map-marker"
+    _attr_should_poll = False
+    _attr_native_value = "Standort"
 
-    def __init__(self, entry, latitude, longitude, model: str) -> None:
-        self._latitude = float(latitude)
-        self._longitude = float(longitude)
-        self._attr_unique_id = f"{entry.data[CONF_STATION_ID]}_location"
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.data[CONF_STATION_ID])},
-            "name": entry.data[CONF_STATION_NAME],
-            "manufacturer": "EnBW",
-            "model": model,
-        }
+    def __init__(self, device, station_id, lat, lon):
+        self._attr_device_info = device
+        self._attr_unique_id = f"{station_id}_location"
+        self._attr_extra_state_attributes = {"latitude": lat, "longitude": lon}
+
+
+class StationDiagnostic(CoordinatorEntity, SensorEntity):
+    """Station diagnostics remain readable during outages."""
+
+    _attr_has_entity_name = True
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, coordinator, device, key, operator):
+        super().__init__(coordinator)
+        self._attr_device_info = device
+        self._attr_unique_id = f"{coordinator.station_id}_{key}"
+        self._attr_translation_key = key
+        self._attr_entity_registry_enabled_default = key == "last_success"
+        self._key = key
+        self._operator = operator
+        if key == "connection":
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = ["online", "offline"]
+        elif key == "last_success":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        elif key == "response_time":
+            self._attr_native_unit_of_measurement = "ms"
 
     @property
-    def native_value(self) -> str:
-        """Return a simple location state without a count summary."""
-        return "Standort"
+    def available(self):
+        return True
 
     @property
-    def extra_state_attributes(self) -> dict:
-        """Provide only the coordinates needed by the map card."""
-        return {"latitude": self._latitude, "longitude": self._longitude}
+    def native_value(self):
+        if self._key == "connection":
+            return "online" if self.coordinator.last_update_success else "offline"
+        if self._key == "operator":
+            return self._operator or None
+        if self._key == "response_time":
+            return self.coordinator.elapsed_ms
+        return getattr(self.coordinator, self._key)
 
 
 class EnbwCountSensor(CoordinatorEntity, SensorEntity):
-    """Count charge points by connector type and status."""
+    """Use the shared station snapshot."""
 
     _attr_has_entity_name = True
 
-    def __init__(
-        self, coordinator, entry, plug_type: str, count_type: str, model: str
-    ) -> None:
+    def __init__(self, coordinator, device, uid, kind, count):
         super().__init__(coordinator)
-        self._plug_type = plug_type
-        self._count_type = count_type
-        self._attr_icon = PLUG_TYPE_ICONS[plug_type]
-        self._attr_name = f"{PLUG_TYPE_NAMES[plug_type]} {COUNT_NAMES[count_type]}"
-        self._attr_unique_id = (
-            f"{entry.data[CONF_STATION_ID]}_{plug_type.lower()}_{count_type}"
-        )
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.data[CONF_STATION_ID])},
-            "name": entry.data[CONF_STATION_NAME],
-            "manufacturer": "EnBW",
-            "model": model,
-        }
+        self._attr_device_info = device
+        self._attr_unique_id = uid
+        self._plug_type = kind
+        self._count_type = count
+        self._attr_icon = PLUG_TYPE_ICONS[kind]
+        self._attr_name = f"{PLUG_TYPE_NAMES[kind]} {COUNT_NAMES[count]}"
 
     @property
-    def native_value(self) -> int:
-        """Return the current count for this type and status."""
-        points = charge_points_for_type(self.coordinator.data, self._plug_type)
+    def available(self):
+        return super().available and self._plug_type in self.coordinator.groups
+
+    @property
+    def native_value(self):
         if self._count_type == "total":
-            return len(points)
-        status = "AVAILABLE" if self._count_type == "available" else "OCCUPIED"
-        return sum(point.get("status") == status for point in points)
+            return len(self.coordinator.groups.get(self._plug_type, ()))
+        return self.coordinator.free.get(self._plug_type)
+
 
 class EnbwChargePointSensor(CoordinatorEntity, SensorEntity):
-    """Status sensor for one charge point with supported connector types."""
+    """Status of one EVSE for one connector type."""
 
     _attr_has_entity_name = True
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_translation_key = "charge_point_status"
     _attr_options = ["occupied", "available", "unknown", "out_of_service", "blocked"]
 
-    def __init__(
-        self, coordinator, entry, point, index: int, plug_type: str, model: str
-    ) -> None:
+    def __init__(self, coordinator, device, uid, point, index, kind, number):
         super().__init__(coordinator)
+        self._attr_device_info = device
+        self._attr_unique_id = uid
+        self._number = number
         self._index = index
         self._evse_id = point.get("evseId")
-        self._plug_type = plug_type
-        self._attr_unique_id = (
-            f"{entry.data[CONF_STATION_ID]}_{plug_type.lower()}_{self._evse_id or index}"
-        )
-        self._attr_icon = PLUG_TYPE_ICONS[plug_type]
-        self._attr_device_info = {
-            "identifiers": {(DOMAIN, entry.data[CONF_STATION_ID])},
-            "name": entry.data[CONF_STATION_NAME],
-            "manufacturer": "EnBW",
-            "model": model,
-        }
+        self._plug_type = kind
+        self._attr_icon = PLUG_TYPE_ICONS[kind]
 
     @property
     def translation_placeholders(self) -> dict[str, str]:
         """Return localized connector labels for the entity name."""
         return {
-            "index": str(self._index),
+            "index": str(self._number),
             "plug_type": PLUG_TYPE_NAMES[self._plug_type],
         }
 
     def _point(self):
-        points = charge_points_for_type(self.coordinator.data, self._plug_type)
         if self._evse_id:
-            return next((item for item in points if item.get("evseId") == self._evse_id), None)
+            return self.coordinator.by_id.get((self._plug_type, self._evse_id))
+        points = self.coordinator.groups.get(self._plug_type, ())
         return points[self._index - 1] if len(points) >= self._index else None
+
+    @property
+    def available(self):
+        return super().available and self._point() is not None
 
     @property
     def native_value(self) -> str:
@@ -211,4 +242,3 @@ class EnbwChargePointSensor(CoordinatorEntity, SensorEntity):
             "OUT_OF_SERVICE": "out_of_service",
             "BLOCKED": "blocked",
         }.get(status, "unknown")
-

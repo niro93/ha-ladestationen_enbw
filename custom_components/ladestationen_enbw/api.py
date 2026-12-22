@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 import math
 import time
 
@@ -19,6 +21,46 @@ class EnbwApiError(Exception):
     """Error communicating with EnBW."""
 
 
+class EnbwRateLimit(EnbwApiError):
+    """Requests must wait until the shared cooldown expires."""
+
+    def __init__(self, seconds: int):
+        super().__init__("EnBW begrenzt die Anfragen (HTTP 429)")
+        self.seconds = seconds
+
+
+def retry_delay(value: str | None) -> int:
+    """Accept seconds or an HTTP date. Fall back to five minutes."""
+    if value:
+        try:
+            if value.strip().isascii() and value.strip().isdigit():
+                return max(1, min(int(value), 2**31 - 1))
+            deadline = parsedate_to_datetime(value)
+            return max(1, math.ceil((deadline - datetime.now(timezone.utc)).total_seconds()))
+        except (ValueError, TypeError, OverflowError):
+            pass
+    return 300
+
+
+class RequestGate:
+    """Space EnBW calls across all entries in one HA instance."""
+
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.next_request = 0.0
+        self.blocked_until = 0.0
+
+    async def wait(self):
+        delay = self.blocked_until - time.monotonic()
+        if delay > 0:
+            raise EnbwRateLimit(math.ceil(delay))
+        await asyncio.sleep(max(0, self.next_request - time.monotonic()))
+        delay = self.blocked_until - time.monotonic()
+        if delay > 0:
+            raise EnbwRateLimit(math.ceil(delay))
+        self.next_request = time.monotonic() + 1
+
+
 class EnbwAuthError(EnbwApiError):
     """The supplied API key was rejected."""
 
@@ -30,7 +72,8 @@ class EnbwGeocodingError(Exception):
 class EnbwApi:
     """Small API wrapper."""
 
-    def __init__(self, session: aiohttp.ClientSession, api_key: str) -> None:
+    def __init__(self, session: aiohttp.ClientSession, api_key: str, gate: RequestGate) -> None:
+        self._gate = gate
         self._session = session
         self._headers = {
             "User-Agent": "Home Assistant",
@@ -61,7 +104,7 @@ class EnbwApi:
                     GEOCODING_URL,
                     params={"q": address, "format": "jsonv2", "limit": 1},
                     headers={
-                        "User-Agent": "Home Assistant",
+                        "User-Agent": "Ladestationen-EnBW (https://github.com/niro93/ha-ladestationen_enbw)",
                         "Accept": "application/json",
                         "Accept-Language": "de",
                     },
@@ -69,7 +112,7 @@ class EnbwApi:
                 ) as response:
                     response.raise_for_status()
                     results = await response.json()
-            except (aiohttp.ClientError, TimeoutError) as err:
+            except (aiohttp.ClientError, TimeoutError, ValueError) as err:
                 raise EnbwGeocodingError("Could not geocode address") from err
 
         if not isinstance(results, list) or not results:
@@ -80,24 +123,37 @@ class EnbwApi:
         except (KeyError, TypeError, ValueError) as err:
             raise EnbwGeocodingError("Invalid geocoding response") from err
 
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            raise EnbwGeocodingError("Invalid coordinates")
         result = (latitude, longitude)
         _GEOCODE_CACHE[cache_key] = result
         return result
 
     async def _get(self, url: str):
+        async with self._gate.lock:
+            await self._gate.wait()
         try:
             async with self._session.get(url, headers=self._headers, timeout=20) as response:
                 if response.status in (401, 403):
-                    raise EnbwAuthError
-                response.raise_for_status()
+                    raise EnbwAuthError("API-Schlüssel abgelehnt")
+                if response.status == 429:
+                    delay = retry_delay(response.headers.get("Retry-After"))
+                    self._gate.blocked_until = max(self._gate.blocked_until, time.monotonic() + delay)
+                    raise EnbwRateLimit(delay)
+                if response.status == 404:
+                    raise EnbwApiError("Station oder API-Endpunkt nicht gefunden (404)")
+                if response.status >= 400:
+                    raise EnbwApiError(f"EnBW meldet HTTP {response.status}")
                 return await response.json()
-        except (aiohttp.ClientError, TimeoutError) as err:
-            raise EnbwApiError("Could not reach EnBW API") from err
+        except TimeoutError as err:
+            raise EnbwApiError("Zeitüberschreitung bei EnBW") from err
+        except (aiohttp.ClientError, ValueError) as err:
+            raise EnbwApiError("EnBW nicht erreichbar oder Antwort ungültig") from err
 
     async def station(self, station_id: str) -> dict:
         data = await self._get(f"{API_BASE}/chargestations/{station_id}")
         if not isinstance(data, dict):
-            raise EnbwApiError("Unexpected station response")
+            raise EnbwApiError("Ungültige Stationsantwort")
         return data
 
     async def nearby(self, latitude: float, longitude: float, radius_km: float) -> list[dict]:
@@ -110,4 +166,6 @@ class EnbwApi:
             "&grouping=false&groupingDivisor=15"
         )
         data = await self._get(f"{API_BASE}/chargestations{params}")
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            raise EnbwApiError("Ungültige Antwort der Stationssuche")
+        return [item for item in data if isinstance(item, dict)]

@@ -23,39 +23,39 @@ def connector_type(connector: dict[str, Any]) -> str | None:
     return None
 
 
-def charge_points_for_type(
-    data: dict[str, Any], plug_type: str
-) -> list[dict[str, Any]]:
-    """Return charge points that expose the requested connector type."""
-    result = []
-    for point in data.get("chargePoints", []):
-        connectors = [
-            connector
-            for connector in point.get("connectors", [])
-            if connector_type(connector) == plug_type
-        ]
-        if connectors:
-            result.append({**point, "connectors": connectors})
-    return result
+def index_points(data: dict[str, Any]) -> dict[str, list[dict]]:
+    """Validate a full snapshot before publishing it to any sensor."""
+    points = data.get("chargePoints") if isinstance(data, dict) else None
+    if not isinstance(points, list) or not points:
+        raise ValueError("Keine Ladepunktdaten")
+    result = {key: [] for key in CONNECTOR_TYPES}
+    seen = set()
+    for point in points:
+        connectors = point.get("connectors") if isinstance(point, dict) else None
+        if not isinstance(connectors, list) or not connectors:
+            raise ValueError("Anschlussdaten fehlen")
+        if not isinstance(point.get("status"), str) or not point["status"].strip():
+            raise ValueError("Ladepunktstatus fehlt")
+        evse = point.get("evseId")
+        if evse is not None and not isinstance(evse, str):
+            raise ValueError("Ungültige Ladepunkt-ID")
+        if evse and evse in seen:
+            raise ValueError("Doppelte Ladepunkt-ID")
+        seen.add(evse)
+        types = set()
+        for connector in connectors:
+            if not isinstance(connector, dict) or not isinstance(
+                connector.get("chargePlugTypeGroup"), str
+            ):
+                raise ValueError("Steckertyp fehlt")
+            types.add(connector_type(connector))
+        for key in types - {None}:
+            result[key].append(point)
+    return {key: items for key, items in result.items() if items}
 
 
-def station_model(data: dict[str, Any]) -> str:
-    """Classify a station by its supported charging connector types."""
-    if charge_points_for_type(data, "CCS") or charge_points_for_type(
-        data, "CHADEMO"
-    ):
+def station_model(groups: dict) -> str:
+    """DC takes precedence at mixed stations."""
+    if "CCS" in groups or "CHADEMO" in groups:
         return "DC-Ladesäule"
-    if charge_points_for_type(data, "TYPE2"):
-        return "AC-Ladesäule"
-    return "Ladesäule"
-
-
-def charge_point_types(point: dict[str, Any]) -> list[str]:
-    """Return all supported connector types on one charge point."""
-    return list(
-        dict.fromkeys(
-            plug_type
-            for connector in point.get("connectors", [])
-            if (plug_type := connector_type(connector)) is not None
-        )
-    )
+    return "AC-Ladesäule" if "TYPE2" in groups else "Ladesäule"

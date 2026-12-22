@@ -12,33 +12,51 @@
       },
       "station": {
         "title": "Ladestation auswählen",
-        "data": { "station_id": "Station" }
+        "data": {
+          "station_id": "Station"
+        }
+      },
+      "reauth_confirm": {
+        "title": "API-Schlüssel erneuern",
+        "description": "EnBW hat den bisherigen Schlüssel abgelehnt. Der neue Schlüssel gilt für alle Stationen.",
+        "data": {
+          "api_key": "Neuer Ocp-Apim-Subscription-Key"
+        }
       }
     },
     "error": {
       "invalid_auth": "Der API-Schlüssel wurde abgelehnt.",
       "cannot_connect": "Verbindung zur EnBW-API nicht möglich.",
       "cannot_geocode": "Adresse konnte nicht gefunden oder nicht in Koordinaten umgewandelt werden.",
-      "no_stations": "Im Umkreis von 0,5 km wurden keine Stationen von der EnBW-API gefunden."
+      "no_stations": "Im Umkreis von 0,5 km wurden keine Stationen von der EnBW-API gefunden.",
+      "rate_limit": "EnBW begrenzt die Anfragen. Bitte versuche es später erneut."
     },
     "abort": {
-      "no_stations": "Im Umkreis von 0,5 km wurden keine Stationen von der EnBW-API gefunden."
+      "no_stations": "Im Umkreis von 0,5 km wurden keine Stationen von der EnBW-API gefunden.",
+      "reauth_successful": "API-Schlüssel für alle Stationen aktualisiert.",
+      "station_missing": "Station wurde entfernt.",
+      "already_configured": "Diese Station ist bereits eingerichtet."
     }
   },
   "options": {
     "step": {
       "init": {
         "title": "Integration konfigurieren",
-        "description": "API-Schlüssel und Abfrageintervall gelten global für alle Ladestationen. Lass das Schlüsselfeld leer, um den bisherigen Schlüssel beizubehalten. Ein neuer Schlüssel wird vor dem Speichern geprüft.",
+        "description": "Schlüssel und Intervall gelten für alle Stationen. Lass das Schlüsselfeld leer, um den bisherigen Schlüssel zu behalten. Die Anzeigeoptionen gelten nur für diese Station.",
         "data": {
           "api_key": "Neuer globaler Ocp-Apim-Subscription-Key (optional)",
-          "scan_interval": "Globales Abfrageintervall (Sekunden)"
+          "scan_interval": "Globales Abfrageintervall (Sekunden)",
+          "plug_types": "Steckertypen",
+          "show_points": "Einzelne Ladepunkte anzeigen",
+          "show_counts": "Zähler für freie und gesamte Ladepunkte anzeigen",
+          "show_location": "Standort auf der Karte anzeigen"
         }
       }
     },
     "error": {
       "invalid_auth": "Der API-Schlüssel wurde abgelehnt.",
-      "cannot_connect": "Verbindung zur EnBW-API nicht möglich."
+      "cannot_connect": "Verbindung zur EnBW-API nicht möglich.",
+      "rate_limit": "EnBW begrenzt die Anfragen. Bitte versuche es später erneut."
     }
   },
   "entity": {
@@ -55,6 +73,28 @@
           "out_of_service": "Außer Betrieb",
           "blocked": "Blockiert"
         }
+      },
+      "last_success": {
+        "name": "Letzte erfolgreiche Aktualisierung"
+      },
+      "connection": {
+        "name": "API-Verbindung",
+        "state": {
+          "online": "Verbunden",
+          "offline": "Nicht verbunden"
+        }
+      },
+      "response_time": {
+        "name": "Abrufdauer"
+      },
+      "failures": {
+        "name": "Aufeinanderfolgende Fehler"
+      },
+      "station_id": {
+        "name": "Stations-ID"
+      },
+      "operator": {
+        "name": "Betreiber"
       }
     }
   }

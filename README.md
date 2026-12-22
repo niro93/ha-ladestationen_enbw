@@ -2,10 +2,6 @@
 
 Inoffizielle Home-Assistant-Integration zur Überwachung von Ladestationen im EnBW-Netz.
 
-![Ladepunktsensoren in Home Assistant](https://raw.githubusercontent.com/niro93/ha-ladestationen_enbw/main/docs/images/sensoren-beispiel.png)
-
-![Beispiel-Dashboard mit zwei Ladestationen](https://raw.githubusercontent.com/niro93/ha-ladestationen_enbw/main/docs/images/dashboard-beispiel.png)
-
 ## Installation
 
 1. In Home Assistant **Einstellungen → Marketplace → Über Link hinzufügen** öffnen.
@@ -30,6 +26,14 @@ Den Schlüssel nicht öffentlich teilen. Er wird global für alle Stationen gesp
 - Sensoren für freie und gesamte CCS-, Typ-2- und CHAdeMO-Ladepunkte sowie den Status einzelner Ladepunkte
 - Globales Abfrageintervall: Standard 300 Sekunden, einstellbar von 60 bis 3600 Sekunden
 - Standort-Entität für jede Station zur Anzeige auf einer Home-Assistant-Map-Karte
+
+## Einstellungen und Diagnose
+
+Unter **Konfigurieren** wählst du pro Station die Steckertypen und schaltest Standort, einzelne Ladepunkte und Zähler ein oder aus. Schlüssel und Intervall gelten für alle Stationen.
+
+Bei abgelehntem Schlüssel fordert Home Assistant zur erneuten Eingabe auf. Bei zu vielen Anfragen pausieren die Abrufe gemeinsam. Neue Ladepunkte werden automatisch erkannt.
+
+Unter **Diagnose** siehst du die letzte erfolgreiche Aktualisierung. Bei Bedarf kannst du API-Verbindung, Abrufdauer, Fehlerzähler, Stations-ID und Betreiber aktivieren.
 
 ## Hinweise
 
